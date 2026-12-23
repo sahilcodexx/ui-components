@@ -80,6 +80,9 @@ function ActiveIslandPreset({ preset }: { preset: PresetKey }) {
   // Call state
   const [callState, setCallState] = useState<CallState>({ kind: "ringing" });
 
+  // ETA arrival timestamp - initialized once to avoid re-render loops in TickingTime
+  const [etaArrivesAt] = useState(() => Date.now() + 4 * 60_000);
+
   // Auto-progress simulation for upload
   useEffect(() => {
     if (preset !== "upload") return;
@@ -168,7 +171,7 @@ function ActiveIslandPreset({ preset }: { preset: PresetKey }) {
         <EtaActivity
           id="eta"
           kind="ride"
-          arrivesAt={Date.now() + 4 * 60_000}
+          arrivesAt={etaArrivesAt}
           title={etaSample.ride.title}
           driverName={etaSample.ride.driverName}
           plate={etaSample.ride.plate}
@@ -226,45 +229,45 @@ function ActiveIslandPreset({ preset }: { preset: PresetKey }) {
 }
 
 /**
- * Controller inside IslandProvider that handles expansion, keyboard & click events
+ * Inner component inside IslandProvider with direct access to useIsland()
  */
-function IslandControls({
-  preset,
-  isExpanded,
-  onExpandedChange,
-  onCycle,
-  onSetPreset,
-}: {
-  preset: PresetKey;
-  isExpanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-  onCycle: (delta: number) => void;
-  onSetPreset: (preset: PresetKey) => void;
-}) {
+function DynamicIslandInner() {
+  const [presetIndex, setPresetIndex] = useState(0);
+  const [mounted, setMounted] = useState(false);
+  const pointerStart = useRef<{ x: number; y: number } | null>(null);
+  const lastWheel = useRef(0);
+
+  const { resolvedTheme } = useTheme();
   const island = useIsland();
 
-  // Keep parent state updated with current presentation
   useEffect(() => {
-    onExpandedChange(island.presentation === "expanded");
-  }, [island.presentation, onExpandedChange]);
+    setMounted(true);
+  }, []);
 
-  // Sync external expand button with island
-  useEffect(() => {
-    if (preset === "idle") {
-      if (island.presentation === "expanded") island.collapse();
-      return;
-    }
-    const primary = island.activities[0];
-    if (!primary) return;
+  const isDark = !mounted || resolvedTheme === "dark";
+  const currentPreset = PRESETS[presetIndex]?.id ?? "music";
+  const isExpanded = island.presentation === "expanded";
 
-    if (isExpanded && island.presentation !== "expanded") {
-      island.expand(primary.id);
-    } else if (!isExpanded && island.presentation === "expanded") {
+  const cyclePreset = useCallback((delta: number) => {
+    setPresetIndex((prev) => (prev + delta + PRESETS.length) % PRESETS.length);
+  }, []);
+
+  const setPresetDirect = useCallback((preset: PresetKey) => {
+    const idx = PRESETS.findIndex((p) => p.id === preset);
+    if (idx !== -1) setPresetIndex(idx);
+  }, []);
+
+  // Toggle expand / collapse directly via island API
+  const handleToggleExpand = useCallback(() => {
+    if (island.presentation === "expanded") {
       island.collapse();
+    } else {
+      const primary = island.activities[0];
+      if (primary) island.expand(primary.id);
     }
-  }, [isExpanded, preset, island]);
+  }, [island]);
 
-  // Instant click to toggle expand / collapse
+  // Click on island pill / bubble to expand or collapse
   const handlePillClick = useCallback(
     (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -306,61 +309,24 @@ function IslandControls({
 
       if (e.key === "ArrowRight" || e.key === "]" || e.key === "l") {
         e.preventDefault();
-        onCycle(1);
+        cyclePreset(1);
       } else if (e.key === "ArrowLeft" || e.key === "[" || e.key === "h") {
         e.preventDefault();
-        onCycle(-1);
+        cyclePreset(-1);
       } else if (e.key === " " || e.key === "Enter") {
         e.preventDefault();
-        const primary = island.activities[0];
-        if (island.presentation === "expanded") {
-          island.collapse();
-        } else if (primary) {
-          island.expand(primary.id);
-        }
+        handleToggleExpand();
       } else if (e.key >= "1" && e.key <= "8") {
         const idx = parseInt(e.key, 10) - 1;
         if (PRESETS[idx]) {
-          onSetPreset(PRESETS[idx].id);
+          setPresetDirect(PRESETS[idx].id);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [island, onCycle, onSetPreset]);
-
-  return <ActiveIslandPreset preset={preset} />;
-}
-
-/**
- * Centered Dynamic Island Showcase with a sleek bottom dock to switch options
- * Fully responsive to light/dark themes toggled with the "d" shortcut key.
- */
-export default function DynamicIslandShowcase() {
-  const [presetIndex, setPresetIndex] = useState(0);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [mounted, setMounted] = useState(false);
-  const pointerStart = useRef<{ x: number; y: number } | null>(null);
-  const lastWheel = useRef(0);
-
-  const { resolvedTheme } = useTheme();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  const isDark = !mounted || resolvedTheme === "dark";
-  const currentPreset = PRESETS[presetIndex]?.id ?? "music";
-
-  const cyclePreset = useCallback((delta: number) => {
-    setPresetIndex((prev) => (prev + delta + PRESETS.length) % PRESETS.length);
-  }, []);
-
-  const setPresetDirect = useCallback((preset: PresetKey) => {
-    const idx = PRESETS.findIndex((p) => p.id === preset);
-    if (idx !== -1) setPresetIndex(idx);
-  }, []);
+  }, [cyclePreset, setPresetDirect, handleToggleExpand]);
 
   // Wheel gestures on page/island to switch activity
   const handleWheel = (e: React.WheelEvent) => {
@@ -398,20 +364,12 @@ export default function DynamicIslandShowcase() {
     >
       {/* Vertically and horizontally centered island stage */}
       <div className="relative w-full max-w-[402px] h-[340px] flex items-center justify-center -translate-y-8">
-        <IslandProvider>
-          <Island
-            keyline="auto"
-            placement="container"
-            backdrop={isDark ? "#000000" : "#f2f2f4"}
-          />
-          <IslandControls
-            preset={currentPreset}
-            isExpanded={isExpanded}
-            onExpandedChange={setIsExpanded}
-            onCycle={cyclePreset}
-            onSetPreset={setPresetDirect}
-          />
-        </IslandProvider>
+        <Island
+          keyline="auto"
+          placement="container"
+          backdrop={isDark ? "#000000" : "#f2f2f4"}
+        />
+        <ActiveIslandPreset preset={currentPreset} />
       </div>
 
       {/* Sleek, minimal floating dock at the bottom to showcase all options */}
@@ -428,7 +386,7 @@ export default function DynamicIslandShowcase() {
               type="button"
               onClick={() => {
                 setPresetDirect(p.id);
-                setIsExpanded(false);
+                if (island.presentation === "expanded") island.collapse();
               }}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
                 isActive
@@ -447,7 +405,7 @@ export default function DynamicIslandShowcase() {
         {/* Expand / Collapse Action Button */}
         <button
           type="button"
-          onClick={() => setIsExpanded(!isExpanded)}
+          onClick={handleToggleExpand}
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all duration-200 cursor-pointer whitespace-nowrap border ${
             isExpanded
               ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40"
@@ -459,5 +417,16 @@ export default function DynamicIslandShowcase() {
         </button>
       </nav>
     </main>
+  );
+}
+
+/**
+ * Dynamic Island Showcase Root
+ */
+export default function DynamicIslandShowcase() {
+  return (
+    <IslandProvider>
+      <DynamicIslandInner />
+    </IslandProvider>
   );
 }
